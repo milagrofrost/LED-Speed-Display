@@ -1,0 +1,6 @@
+﻿{
+    "version":  "2.1",
+    "chip":  "esp32",
+    "file":  "led-speed-display-esp32.bin",
+    "sha256":  "10d987151f9cc71607574e83649c0a0bcf87ded405e47ca6c07b04835339b3e4"
+}

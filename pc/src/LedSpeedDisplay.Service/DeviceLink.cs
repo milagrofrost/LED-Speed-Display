@@ -1,5 +1,4 @@
 using System.IO.Ports;
-using System.Management;
 using System.Text;
 using System.Threading.Channels;
 
@@ -12,10 +11,6 @@ namespace LedSpeedDisplay.Service;
 /// </summary>
 internal sealed class DeviceLink : IDisposable
 {
-    // USB-serial chips found on ESP32 boards: Silicon Labs CP210x, WCH CH340/CH9102,
-    // FTDI, and the ESP32-S2/S3/C3 built-in USB.
-    private static readonly string[] KnownUsbVendors = ["VID_10C4", "VID_1A86", "VID_0403", "VID_303A"];
-
     private readonly SerialPort _port;
     private readonly Channel<DeviceMessage> _messages = Channel.CreateUnbounded<DeviceMessage>();
     private readonly object _writeLock = new();
@@ -77,57 +72,50 @@ internal sealed class DeviceLink : IDisposable
         try { _port.Dispose(); } catch { /* already gone */ }
     }
 
+    /// <summary>What a search saw, for explaining why nothing was connected.</summary>
+    public sealed record SearchResult((DeviceLink Link, HelloMessage Hello)? Found, List<HelloMessage> OtherDisplays);
+
     /// <summary>
     /// Finds the display. Tries the configured port, or else USB-serial ports from the usual ESP32
-    /// chip makers (any COM port if none match). A port counts as the display once it answers
-    /// HELLO with "HELLO LSD". Returns the open link and the device's HELLO, or null.
+    /// chip makers (any COM port if none match). A port counts as a display once it answers HELLO
+    /// with "HELLO LSD"; if <paramref name="deviceId"/> is set, only the display with that chip ID is used.
     /// </summary>
-    public static async Task<(DeviceLink Link, HelloMessage Hello)?> FindAsync(string? configuredPort, ILogger log, CancellationToken ct)
+    public static async Task<SearchResult> FindAsync(string? configuredPort, string? deviceId, IReadOnlySet<string> skipPorts,
+        ILogger log, CancellationToken ct)
     {
+        var others = new List<HelloMessage>();
         foreach (string name in CandidatePorts(configuredPort))
         {
             ct.ThrowIfCancellationRequested();
+            if (skipPorts.Contains(name)) continue;
             var found = await TryPortAsync(name, log, ct);
-            if (found is not null) return found;
+            if (found is not { } f) continue;
+            if (deviceId is null || f.Item2.Id == deviceId) return new SearchResult(f, others);
+            log.LogInformation("Display on {Port} has ID {Id}; waiting for {Wanted}", name, f.Item2.Id ?? "(none, firmware 2.0)", deviceId);
+            others.Add(f.Item2);
+            f.Item1.Dispose();
         }
-        return null;
+        return new SearchResult(null, others);
+    }
+
+    /// <summary>Asks one port whether it's a display, then closes it. Null if it isn't (or is busy).</summary>
+    public static async Task<HelloMessage?> ProbeAsync(string port, ILogger log, CancellationToken ct)
+    {
+        var found = await TryPortAsync(port, log, ct, attempts: 1);
+        if (found is not { } f) return null;
+        f.Item1.Dispose();
+        return f.Item2;
     }
 
     private static IEnumerable<string> CandidatePorts(string? configuredPort)
     {
         if (configuredPort is not null) return [configuredPort];
-
-        var all = SerialPort.GetPortNames().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var usb = UsbSerialPorts();
-        var preferred = all.Where(p => usb.Contains(p)).ToList();
-        return preferred.Count > 0 ? preferred : all;
+        var all = SerialPorts.List();
+        var esp = all.Where(p => p.LikelyEsp32).Select(p => p.Port).ToList();
+        return esp.Count > 0 ? esp : all.Select(p => p.Port);
     }
 
-    private static HashSet<string> UsbSerialPorts()
-    {
-        var ports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT Name, PNPDeviceID FROM Win32_PnPEntity WHERE Name LIKE '%(COM%'");
-            foreach (ManagementObject device in searcher.Get())
-            {
-                using (device)
-                {
-                    string id = device["PNPDeviceID"] as string ?? "";
-                    string name = device["Name"] as string ?? "";
-                    if (!KnownUsbVendors.Any(v => id.Contains(v, StringComparison.OrdinalIgnoreCase))) continue;
-                    int start = name.LastIndexOf("(COM", StringComparison.OrdinalIgnoreCase);
-                    int end = start < 0 ? -1 : name.IndexOf(')', start);
-                    if (end > start) ports.Add(name[(start + 1)..end]);
-                }
-            }
-        }
-        catch (ManagementException) { /* fall back to probing every port */ }
-        return ports;
-    }
-
-    private static async Task<(DeviceLink, HelloMessage)?> TryPortAsync(string name, ILogger log, CancellationToken ct)
+    private static async Task<(DeviceLink, HelloMessage)?> TryPortAsync(string name, ILogger log, CancellationToken ct, int attempts = 2)
     {
         SerialPort port;
         try
@@ -152,7 +140,7 @@ internal sealed class DeviceLink : IDisposable
         try
         {
             // Ask twice: if opening the port did reset the board, it sends HELLO itself once booted.
-            for (int attempt = 0; attempt < 2; attempt++)
+            for (int attempt = 0; attempt < attempts; attempt++)
             {
                 link.Send(Protocol.Hello);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

@@ -5,7 +5,8 @@ public enum StatMode { Cpu, Gpu, Net, Ram }
 
 /// <summary>A line the ESP32 sent us.</summary>
 public abstract record DeviceMessage;
-public sealed record HelloMessage(string Version) : DeviceMessage;
+/// <summary>The device's handshake. <paramref name="Id"/> is its chip MAC ("24:6f:28:ab:cd:ef"); null on firmware 2.0.</summary>
+public sealed record HelloMessage(string Version, string? Id = null) : DeviceMessage;
 public sealed record TurboMessage(bool On) : DeviceMessage;
 public sealed record LockMessage(bool Locked) : DeviceMessage;
 public sealed record ModeMessage(StatMode Mode) : DeviceMessage;
@@ -22,6 +23,7 @@ public static class Protocol
 
     public const string Hello = "HELLO";
     public const string Ping = "PING";
+    public const string Identify = "IDENT";
 
     public static string Value(string text) => "VAL " + text;
 
@@ -40,11 +42,19 @@ public static class Protocol
         switch (word)
         {
             case "HELLO":
-                // "HELLO LSD 2.0"
-                var parts = arg.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 1 && parts[0] == DeviceId)
-                    return new HelloMessage(parts.Length > 1 ? parts[1] : "");
-                return null;
+            {
+                // "HELLO LSD 2.1 id=24:6f:28:ab:cd:ef" (2.0 firmware sends no id)
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 0 || parts[0] != DeviceId) return null;
+                string version = "";
+                string? id = null;
+                foreach (var part in parts.Skip(1))
+                {
+                    if (part.StartsWith("id=", StringComparison.Ordinal)) id = NormalizeChipId(part[3..]);
+                    else if (version.Length == 0) version = part;
+                }
+                return new HelloMessage(version, id);
+            }
             case "TURBO":
                 return ParseFlag(arg) is bool on ? new TurboMessage(on) : null;
             case "LOCK":
@@ -58,6 +68,16 @@ public static class Protocol
             default:
                 return null;
         }
+    }
+
+    /// <summary>Chip IDs are compared as lowercase "aa:bb:cc:dd:ee:ff". Returns null for anything else.</summary>
+    public static string? NormalizeChipId(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string hex = new(text.Where(Uri.IsHexDigit).ToArray());
+        if (hex.Length != 12) return null;
+        hex = hex.ToLowerInvariant();
+        return string.Join(':', Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
     }
 
     public static StatMode? ParseMode(string text) => text.ToUpperInvariant() switch

@@ -1,0 +1,55 @@
+name: Release
+
+# Builds the firmware and the Windows app, runs the tests, and packages
+# LedSpeedDisplay-<version>.zip (app + firmware + esptool + install.ps1).
+# Pushing a tag like v2.1.0 also publishes it as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Build firmware
+        shell: pwsh
+        run: ./firmware/build-release.ps1
+
+      - name: Test
+        run: dotnet test pc --nologo
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          ./tools/package-release.ps1 -Version $version
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LedSpeedDisplay-${{ env.VERSION }}
+          path: dist/LedSpeedDisplay-${{ env.VERSION }}.zip
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LedSpeedDisplay-${{ env.VERSION }}.zip
+          generate_release_notes: true

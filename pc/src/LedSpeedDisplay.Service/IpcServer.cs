@@ -13,11 +13,13 @@ namespace LedSpeedDisplay.Service;
 internal sealed class IpcServer : BackgroundService
 {
     private readonly Worker _worker;
+    private readonly BoardManager _boards;
     private readonly ILogger<IpcServer> _log;
 
-    public IpcServer(Worker worker, ILogger<IpcServer> log)
+    public IpcServer(Worker worker, BoardManager boards, ILogger<IpcServer> log)
     {
         _worker = worker;
+        _boards = boards;
         _log = log;
     }
 
@@ -71,17 +73,40 @@ internal sealed class IpcServer : BackgroundService
             using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            timeout.CancelAfter(TimeSpan.FromSeconds(90));  // a deep board scan can take a while
 
             string? line = await reader.ReadLineAsync(timeout.Token);
             if (line is null) return;
             var request = Ipc.Deserialize<IpcRequest>(line) ?? new IpcRequest();
-            var response = request.Type == IpcRequestType.TestWled ? await TestWledAsync() : Handle(request);
+            var response = request.Type switch
+            {
+                IpcRequestType.TestWled => await TestWledAsync(),
+                IpcRequestType.ListBoards => await GuardAsync(async () => new IpcResponse
+                {
+                    Boards = await _boards.ListAsync(request.Deep, timeout.Token),
+                    BundledFirmware = _boards.BundledFirmware,
+                }),
+                IpcRequestType.IdentifyBoard when request.Port is not null =>
+                    await GuardAsync(async () => new IpcResponse { Error = await _boards.IdentifyAsync(request.Port, timeout.Token) }),
+                IpcRequestType.FlashBoard when request.Port is not null => new IpcResponse { Error = _boards.StartFlash(request.Port) },
+                IpcRequestType.FlashStatus => new IpcResponse { Flash = _boards.FlashStatus(), BundledFirmware = _boards.BundledFirmware },
+                _ => Handle(request),
+            };
             await writer.WriteLineAsync(Ipc.Serialize(response).AsMemory(), timeout.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Text.Json.JsonException)
         {
             _log.LogDebug("Tray request failed: {Message}", ex.Message);
+        }
+    }
+
+    private async Task<IpcResponse> GuardAsync(Func<Task<IpcResponse>> action)
+    {
+        try { return await action(); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning(ex, "Board request failed");
+            return new IpcResponse { Error = ex.Message };
         }
     }
 

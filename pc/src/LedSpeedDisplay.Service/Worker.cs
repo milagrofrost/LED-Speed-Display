@@ -12,6 +12,7 @@ internal sealed class Worker : BackgroundService
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
     private readonly ILogger<Worker> _log;
+    private readonly PortGate _gate;
     private readonly Channel<object> _inbox = Channel.CreateUnbounded<object>();
     private readonly object _statusLock = new();
     private ServiceStatus _status = new();
@@ -22,7 +23,13 @@ internal sealed class Worker : BackgroundService
     private bool? _appliedLock;
     private string? _lockedAdapter;  // adapter we disabled, so we can re-enable it if the setting changes
 
-    public Worker(ILogger<Worker> log) => _log = log;
+    private Task? _hold;  // while set, stay off the serial port (a flash is using it)
+
+    public Worker(ILogger<Worker> log, PortGate gate)
+    {
+        _log = log;
+        _gate = gate;
+    }
 
     // ---- called from the IPC server (other threads) ----
 
@@ -38,7 +45,28 @@ internal sealed class Worker : BackgroundService
 
     public void RequestConfig(AppConfig config) => _inbox.Writer.TryWrite(new ConfigChange(config));
 
+    /// <summary>Makes the connected display blink "Id". Returns false if no display is connected.</summary>
+    public bool IdentifyActive()
+    {
+        if (!GetStatus().Connected) return false;
+        _inbox.Writer.TryWrite(new SendLine(Protocol.Identify));
+        return true;
+    }
+
+    /// <summary>
+    /// Disconnects from the display and stays off the serial ports until <paramref name="until"/>
+    /// completes. Returns once the port is closed.
+    /// </summary>
+    public Task HoldAsync(Task until)
+    {
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inbox.Writer.TryWrite(new Hold(until, released));
+        return released.Task;
+    }
+
     private sealed record ConfigChange(AppConfig Config);
+    private sealed record SendLine(string Line);
+    private sealed record Hold(Task Until, TaskCompletionSource Released);
     private sealed record LinkClosed(DeviceLink Link, Exception? Error);
 
     // ---- main loop ----
@@ -50,13 +78,28 @@ internal sealed class Worker : BackgroundService
 
         while (!ct.IsCancellationRequested)
         {
+            if (_hold is { } hold)
+            {
+                UpdateStatus(s => s.LastProblem = "Paused while firmware is being installed.");
+                try { await hold.WaitAsync(ct); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } catch { }
+                _hold = null;
+            }
             try
             {
-                var found = await DeviceLink.FindAsync(_config.Port, _log, ct);
-                if (found is { } f)
+                DeviceLink.SearchResult search;
+                using (await _gate.EnterAsync(ct))
+                    search = await DeviceLink.FindAsync(_config.Port, _config.DeviceId, new HashSet<string>(), _log, ct);
+
+                if (search.Found is { } f)
                 {
+                    PinIfUnset(f.Hello);
                     using (f.Link)
                         await RunSessionAsync(f.Link, f.Hello, stats, ct);
+                }
+                else if (search.OtherDisplays.Count > 0)
+                {
+                    SetProblem($"Waiting for display {_config.DeviceId}. A different display is plugged in; " +
+                               "choose it in Display setup to use it instead.");
                 }
                 else
                 {
@@ -73,16 +116,23 @@ internal sealed class Worker : BackgroundService
                 SetProblem(ex.Message);
             }
 
-            UpdateStatus(s => { s.Connected = false; s.Port = null; s.Mode = null; s.LastValue = null; });
+            UpdateStatus(s => { s.Connected = false; s.Port = null; s.Mode = null; s.LastValue = null; s.ChipId = null; });
+            _releasedForHold?.TrySetResult();
+            _releasedForHold = null;
+            if (_hold is not null) continue;
 
-            // Wait before retrying, but still handle config changes from the tray meanwhile.
+            // Wait before retrying, but still handle the tray's requests meanwhile.
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             wait.CancelAfter(RetryDelay);
             try
             {
-                while (await _inbox.Reader.WaitToReadAsync(wait.Token))
+                while (_hold is null && await _inbox.Reader.WaitToReadAsync(wait.Token))
                     while (_inbox.Reader.TryRead(out var item))
+                    {
                         if (item is ConfigChange change) ApplyConfig(change.Config, null);
+                        else if (item is Hold h) { _hold = h.Until; h.Released.TrySetResult(); break; }
+                        else if (item is ConfigRetry) wait.Cancel();
+                    }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
@@ -96,11 +146,13 @@ internal sealed class Worker : BackgroundService
         _deviceTurbo = null;
         StatMode? mode = null;
 
+        _sessionChipId = hello.Id;
         UpdateStatus(s =>
         {
             s.Connected = true;
             s.Port = link.PortName;
             s.FirmwareVersion = hello.Version;
+            s.ChipId = hello.Id;
             s.LastProblem = null;
         });
         link.Send(Protocol.Brightness(_config.Brightness));
@@ -151,6 +203,14 @@ internal sealed class Worker : BackgroundService
                         UpdateStatus(s => { s.Mode = mode; s.LastValue = null; });
                         nextSample = DateTime.UtcNow; // prime the new stat right away
                         break;
+                    case SendLine send:
+                        link.Send(send.Line);
+                        break;
+                    case Hold hold:
+                        _log.LogInformation("Releasing {Port} for a firmware install", link.PortName);
+                        _hold = hold.Until;
+                        _releasedForHold = hold.Released;
+                        return;
                     case HelloMessage again:
                         UpdateStatus(s => s.FirmwareVersion = again.Version);
                         link.Send(Protocol.Brightness(_config.Brightness)); // the board rebooted
@@ -160,6 +220,11 @@ internal sealed class Worker : BackgroundService
                         break;
                     case ConfigChange change:
                         ApplyConfig(change.Config, link);
+                        if (_config.DeviceId is not null && _sessionChipId is not null && _config.DeviceId != _sessionChipId)
+                        {
+                            _log.LogInformation("Switching to display {Id}", _config.DeviceId);
+                            return;
+                        }
                         break;
                 }
             }
@@ -175,6 +240,23 @@ internal sealed class Worker : BackgroundService
             }
         }
     }
+
+    private TaskCompletionSource? _releasedForHold;
+    private string? _sessionChipId;
+    private sealed record ConfigRetry;
+
+    /// <summary>The first display found becomes "the" display, so a second board plugged in later is never picked up by mistake.</summary>
+    private void PinIfUnset(HelloMessage hello)
+    {
+        if (_config.DeviceId is not null || hello.Id is null) return;
+        var pinned = _config.Clone();
+        pinned.DeviceId = hello.Id;
+        _log.LogInformation("Using display {Id} from now on", hello.Id);
+        ApplyConfig(pinned, null);
+    }
+
+    /// <summary>Retry the display search now instead of waiting out the retry delay.</summary>
+    public void RetryNow() => _inbox.Writer.TryWrite(new ConfigRetry());
 
     // ---- actions; each only does work when something actually changed ----
 
