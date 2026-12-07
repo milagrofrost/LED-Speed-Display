@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>LedSpeedDisplay.Tray</RootNamespace>
+    <AssemblyName>LedSpeedDisplay.Tray</AssemblyName>
+    <ApplicationIcon>display.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="display.ico" LogicalName="display.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LedSpeedDisplay.Core\LedSpeedDisplay.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,10 @@
+# PlatformIO
+firmware/.pio/
+firmware/.vscode/
+
+# .NET
+pc/**/bin/
+pc/**/obj/
+pc/**/TestResults/
+*.user
+.vs/
