@@ -160,3 +160,32 @@ public class WledTests
         Assert.Null(c.WledTurboOffPreset);
     }
 }
+
+public class ChipIdTests
+{
+    [Fact]
+    public void HelloCarriesChipId() =>
+        Assert.Equal(new HelloMessage("2.1", "24:6f:28:ab:cd:ef"), Protocol.Parse("HELLO LSD 2.1 id=24:6F:28:AB:CD:EF"));
+
+    [Fact]
+    public void OldHelloHasNoId() =>
+        Assert.Equal(new HelloMessage("2.0", null), Protocol.Parse("HELLO LSD 2.0"));
+
+    [Theory]
+    [InlineData("24:6F:28:AB:CD:EF", "24:6f:28:ab:cd:ef")]
+    [InlineData("246f28abcdef", "24:6f:28:ab:cd:ef")]
+    [InlineData("24-6f-28-ab-cd-ef", "24:6f:28:ab:cd:ef")]
+    [InlineData("24:6f:28", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void NormalizesChipIds(string? input, string? expected) =>
+        Assert.Equal(expected, Protocol.NormalizeChipId(input));
+
+    [Fact]
+    public void ConfigNormalizesDeviceId()
+    {
+        var c = new AppConfig { DeviceId = "246F28ABCDEF" };
+        c.Normalize();
+        Assert.Equal("24:6f:28:ab:cd:ef", c.DeviceId);
+    }
+}

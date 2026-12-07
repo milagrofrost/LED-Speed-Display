@@ -10,7 +10,8 @@
 
     It will:
       1. Remove the v1 PowerShell/NSSM service and its tray scheduled task, if present.
-      2. Build the service and tray app with the .NET 8 SDK.
+      2. Build the service and tray app with the .NET 8 SDK (skipped when run from a release zip,
+         which already holds them in .\app and only needs the .NET 8 Desktop Runtime).
       3. Copy them to "C:\Program Files\LED Speed Display".
       4. Register the "LedSpeedDisplay" service (runs as LocalSystem, starts automatically).
       5. Start the tray icon at every sign-in.
@@ -40,9 +41,20 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
-if (-not (Get-Command dotnet -ErrorAction SilentlyContinue) -or -not ((dotnet --list-sdks) -match '^8\.')) {
+# A release zip has the built app in .\app; a source checkout builds it first.
+$Prebuilt = Test-Path (Join-Path $Root 'app\LedSpeedDisplay.Service.exe')
+$hasDotnet = [bool](Get-Command dotnet -ErrorAction SilentlyContinue)
+if ($Prebuilt) {
+    if (-not $hasDotnet -or -not ((dotnet --list-runtimes) -match '^Microsoft\.WindowsDesktop\.App 8\.')) {
+        Write-Host 'The .NET 8 Desktop Runtime is needed. Install it with:' -ForegroundColor Yellow
+        Write-Host '    winget install Microsoft.DotNet.DesktopRuntime.8'
+        exit 1
+    }
+}
+elseif (-not $hasDotnet -or -not ((dotnet --list-sdks) -match '^8\.')) {
     Write-Host 'The .NET 8 SDK is needed to build. Install it with:' -ForegroundColor Yellow
     Write-Host '    winget install Microsoft.DotNet.SDK.8'
+    Write-Host '(Or download the ready-built release zip from GitHub, which only needs the runtime.)'
     exit 1
 }
 
@@ -85,13 +97,14 @@ if (Get-ScheduledTask -TaskName 'LED Speed Display Systray' -ErrorAction Silentl
 
 # --- 2. Build ---------------------------------------------------------------
 
-Step 'Building'
-$publish = Join-Path $env:TEMP "LedSpeedDisplay-publish-$([guid]::NewGuid().ToString('N'))"
-$pc = Join-Path $Root 'pc'
-foreach ($project in 'LedSpeedDisplay.Service', 'LedSpeedDisplay.Tray') {
-    dotnet publish (Join-Path $pc "src\$project") -c Release -r win-x64 --self-contained false `
-        -p:PublishSingleFile=true -o $publish --nologo -v quiet
-    if ($LASTEXITCODE -ne 0) { throw "Building $project failed." }
+$staging = $null
+if ($Prebuilt) {
+    $publish = Join-Path $Root 'app'
+}
+else {
+    Step 'Building (and fetching esptool for flashing the display)'
+    $staging = Join-Path $env:TEMP "LedSpeedDisplay-publish-$([guid]::NewGuid().ToString('N'))"
+    $publish = & (Join-Path $Root 'tools\package-release.ps1') -AppOnly -OutDir $staging | Select-Object -Last 1
 }
 
 # --- 3. Copy ----------------------------------------------------------------
@@ -104,8 +117,10 @@ Get-Process LedSpeedDisplay.Tray -ErrorAction SilentlyContinue | Stop-Process -F
 
 Step "Installing to $InstallDir"
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+$oldFirmware = Join-Path $InstallDir 'firmware'
+if (Test-Path $oldFirmware) { Remove-Item $oldFirmware -Recurse -Force }
 Copy-Item (Join-Path $publish '*') $InstallDir -Recurse -Force
-Remove-Item $publish -Recurse -Force
+if ($staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 
 # --- 4. Service -------------------------------------------------------------
@@ -131,5 +146,6 @@ Start-Process explorer.exe -ArgumentList "`"$trayExe`""
 
 Write-Host ''
 Write-Host 'Done. The display should show your CPU speed within a few seconds.' -ForegroundColor Green
+Write-Host 'New ESP32? Plug it in, right-click the tray icon, choose "Display setup", select it and click "Install firmware".'
 Write-Host "Right-click the tray icon to pick the TURBO power plan and the network adapter the key lock turns off."
 Write-Host "Log: $DataDir\service.log"

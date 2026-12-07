@@ -114,26 +114,32 @@ What changed:
 - **Quiet firmware.** The ESP32 sends a message only when a button changes, not 10 status lines a second. Nothing in the firmware blocks, so buttons stay responsive during the TURBO animation.
 - **No setup prompts.** The service finds the display on its own: any USB-serial port that answers `HELLO` with `HELLO LSD`. No NSSM, no Chocolatey, no picking COM ports.
 
-### Microcontroller
+### Install
 
-Uses [PlatformIO](https://platformio.org/) (the VS Code extension or the `pio` CLI). The display is driven directly, so the LedControl library and its ESP32 patch are no longer needed.
+1. Download `LedSpeedDisplay-<version>.zip` from [Releases](https://github.com/milagrofrost/LED-Speed-Display/releases) and unzip it. It needs the .NET 8 Desktop Runtime (`winget install Microsoft.DotNet.DesktopRuntime.8`).
+2. From PowerShell opened as Administrator, in the unzipped folder:
 
-```
-cd firmware
-pio run -t upload
-```
+   ```
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
 
-Wiring and pins are the same as v1. If your TURBO or lock switch reads backwards, flip `TURBO_ON_LEVEL` / `LOCK_ON_LEVEL` near the top of [`firmware/src/main.cpp`](firmware/src/main.cpp).
+   This installs the `LedSpeedDisplay` service and a tray icon that starts at sign-in for every user. If v1 is installed, the script removes it first and carries over your brightness and network adapter settings. No restart needed.
+3. **New ESP32?** No Arduino IDE or PlatformIO needed. Plug it in with a USB data cable, right-click the tray icon, choose **Display setup**, select the board and click **Install firmware**. If it can't get into its boot loader, hold the board's BOOT button, click Install again, and let go when the progress starts.
 
-### Windows
+Installing from a source checkout works the same way, but needs the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (`winget install Microsoft.DotNet.SDK.8`) to build.
 
-Needs the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (`winget install Microsoft.DotNet.SDK.8`). Plug in the display, then from PowerShell opened as Administrator:
+#### Several ESP32s plugged in?
 
-```
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
+Every ESP32 has a unique chip ID (its factory MAC address). The service remembers the chip ID of your display and only ever talks to that board, whatever COM port it lands on. **Display setup** lists every board with its port, USB device, chip ID and firmware version, and:
 
-This builds and installs the `LedSpeedDisplay` service and a tray icon that starts at sign-in. If v1 is installed, the script removes it first and carries over your brightness and network adapter settings. No restart needed.
+- **Identify (blink)** makes the selected display flash `Id` and both button lights for 5 seconds, so you can see which one it is.
+- **Use as display** switches the service to the selected board.
+- **Install firmware** flashes the selected board and makes it the display.
+- Ticking **Also look up ESP32 boards that don't have the display firmware yet** reads the chip ID of blank boards too. This briefly restarts them, so it's off by default.
+
+Other serial devices (and ESP32s running other firmware) are never written to unless you choose them.
+
+If the tray can't find a display for 30 seconds, it offers to open Display setup.
 
 Right-click the tray icon to set:
 
@@ -142,6 +148,7 @@ Right-click the tray icon to set:
 - **Key lock turns off**: the network connection to disable while locked
 - **WLED on TURBO**: WLED address, plus the preset to load when TURBO turns on and off, and a test option
 - **Serial port**: automatic by default
+- **Display setup**: find, blink, and install firmware on boards (see above)
 
 Settings are saved in `C:\ProgramData\LedSpeedDisplay\config.json`, and the log in `service.log` next to it.
 
@@ -160,6 +167,17 @@ Press the toggle button to cycle modes. If the PC stops sending for 5 seconds, t
 
 ### Development
 
+The firmware uses [PlatformIO](https://platformio.org/) (the VS Code extension or the `pio` CLI). The display is driven directly, so the LedControl library and its ESP32 patch are no longer needed. Wiring and pins are the same as v1. If your TURBO or lock switch reads backwards, flip `TURBO_ON_LEVEL` / `LOCK_ON_LEVEL` near the top of [`firmware/src/main.cpp`](firmware/src/main.cpp).
+
+```
+cd firmware
+pio run -t upload                 # build and flash directly
+.\build-release.ps1               # build the image the tray installs: firmware\release (commit it)
+..\tools\package-release.ps1 -Version v2.1.0   # build dist\LedSpeedDisplay-v2.1.0.zip
+```
+
+Bump `LSD_FW_VERSION` in `platformio.ini` when the firmware changes. Pushing a `v*` tag runs [the release workflow](.github/workflows/release.yml), which builds, tests and publishes the zip. Flashing uses Espressif's [esptool](https://github.com/espressif/esptool) (GPL-2.0), downloaded and checksum-verified by `tools\get-esptool.ps1`.
+
 ```
 cd pc
 dotnet test                                                   # unit tests
@@ -171,7 +189,8 @@ Serial protocol (115200 baud, one line per message):
 
 | PC → ESP32 | Meaning | ESP32 → PC | Meaning |
 |---|---|---|---|
-| `HELLO` | handshake | `HELLO LSD <version>` | then its TURBO, LOCK and MODE state |
+| `HELLO` | handshake | `HELLO LSD <version> id=<chip id>` | then its TURBO, LOCK and MODE state |
+| `IDENT` | blink `Id` for 5 s | | |
 | `VAL <text>` | show text, e.g. `3.96` | `TURBO 0` / `TURBO 1` | TURBO button changed |
 | `BRI <0-15>` | brightness | `LOCK 0` / `LOCK 1` | key lock changed |
 | `PING` | keepalive | `MODE CPU` (or `GPU`, `NET`, `RAM`) | toggle button pressed |

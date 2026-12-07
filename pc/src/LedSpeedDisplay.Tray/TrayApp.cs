@@ -12,6 +12,7 @@ internal sealed class TrayApp : IDisposable
     private readonly ContextMenuStrip _menu = new();
     private readonly System.Windows.Forms.Timer _tooltipTimer = new() { Interval = 10_000 };
     private ServiceStatus? _status;
+    private DisplaySetupForm? _setup;
 
     public TrayApp()
     {
@@ -38,15 +39,30 @@ internal sealed class TrayApp : IDisposable
         };
         _menu.Closed += (_, _) => _menu.Tag = null;
 
+        _icon.BalloonTipClicked += (_, _) => { if (_balloonOpensSetup) OpenSetup(); };
         _tooltipTimer.Tick += async (_, _) => await RefreshTooltipAsync();
         _tooltipTimer.Start();
         _ = RefreshTooltipAsync();
     }
 
+    private bool _balloonOpensSetup;
+    private int _notConnectedTicks;
+    private bool _offeredSetup;
+
     private async Task RefreshTooltipAsync()
     {
         _status = await TryGetStatusAsync();
         _icon.Text = Truncate(TooltipText(_status), 63);
+
+        // A fresh install with no display yet: point at Display setup once, after ~30 s of searching.
+        _notConnectedTicks = _status is { Connected: false } ? _notConnectedTicks + 1 : 0;
+        if (_notConnectedTicks >= 3 && !_offeredSetup && _setup is null)
+        {
+            _offeredSetup = true;
+            _balloonOpensSetup = true;
+            _icon.ShowBalloonTip(10_000, "LED Speed Display",
+                "No display found. Click here to open Display setup and install the firmware on your ESP32.", ToolTipIcon.Info);
+        }
     }
 
     private static string TooltipText(ServiceStatus? s)
@@ -78,6 +94,9 @@ internal sealed class TrayApp : IDisposable
         _menu.Items.Add(Disabled(s.Connected
             ? $"Connected on {s.Port} (firmware {s.FirmwareVersion})"
             : s.LastProblem ?? "Looking for the display..."));
+        var setup = new ToolStripMenuItem("Display setup (find, blink, install firmware)...");
+        setup.Click += (_, _) => OpenSetup();
+        _menu.Items.Add(setup);
         if (s.Connected)
             _menu.Items.Add(Disabled($"Showing {s.Mode?.ToString().ToUpperInvariant()}: {s.LastValue ?? "-"}"));
         _menu.Items.Add(Disabled($"TURBO {(s.Turbo ? "on" : "off")} · Lock {(s.Locked ? "on" : "off")}"));
@@ -154,7 +173,7 @@ internal sealed class TrayApp : IDisposable
             {
                 var reply = await Ipc.SendAsync(new IpcRequest { Type = IpcRequestType.TestWled }, 6000);
                 if (reply.Error is not null) ShowError(reply.Error);
-                else _icon.ShowBalloonTip(3000, "LED Speed Display", "WLED preset sent.", ToolTipIcon.Info);
+                else { _balloonOpensSetup = false; _icon.ShowBalloonTip(3000, "LED Speed Display", "WLED preset sent.", ToolTipIcon.Info); }
             }
             catch (Exception ex) { ShowError(ex.Message); }
         };
@@ -176,6 +195,19 @@ internal sealed class TrayApp : IDisposable
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Open log", null, (_, _) => OpenLog());
         _menu.Items.Add("Exit tray icon", null, (_, _) => Exit());
+    }
+
+    private void OpenSetup()
+    {
+        if (_setup is { IsDisposed: false })
+        {
+            _setup.Activate();
+            return;
+        }
+        _setup = new DisplaySetupForm(_icon.Icon!);
+        _setup.FormClosed += (_, _) => _setup = null;
+        _setup.Show();
+        _setup.Activate();
     }
 
     /// <summary>A checkable menu item that changes one setting and sends it to the service.</summary>
@@ -243,8 +275,11 @@ internal sealed class TrayApp : IDisposable
         catch { return []; }
     }
 
-    private void ShowError(string message) =>
+    private void ShowError(string message)
+    {
+        _balloonOpensSetup = false;
         _icon.ShowBalloonTip(5000, "LED Speed Display", message, ToolTipIcon.Warning);
+    }
 
     private static void OpenLog()
     {

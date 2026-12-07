@@ -40,7 +40,9 @@ builder.Logging.AddProvider(new FileLoggerProvider(AppPaths.LogFile));
 builder.Logging.SetMinimumLevel(LogLevel.Information);
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 
+builder.Services.AddSingleton<PortGate>();
 builder.Services.AddSingleton<Worker>();
+builder.Services.AddSingleton<BoardManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Worker>());
 builder.Services.AddHostedService<IpcServer>();
 

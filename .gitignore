@@ -8,3 +8,9 @@ pc/**/obj/
 pc/**/TestResults/
 *.user
 .vs/
+
+# Downloaded by tools/get-esptool.ps1
+tools/esptool/
+
+# Built by tools/package-release.ps1
+dist/

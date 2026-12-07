@@ -9,7 +9,14 @@ public sealed class AppConfig
     /// <summary>Display brightness, 0 to 15.</summary>
     public int Brightness { get; set; } = 8;
 
-    /// <summary>COM port to use, e.g. "COM5". Null finds the display automatically.</summary>
+    /// <summary>
+    /// The display's chip ID (its factory MAC, "24:6f:28:ab:cd:ef"). The service only connects to the
+    /// board with this ID, wherever it's plugged in. Set automatically the first time a display is found
+    /// or flashed; change it in the tray's Display setup. Null takes the first display found.
+    /// </summary>
+    public string? DeviceId { get; set; }
+
+    /// <summary>COM port to use, e.g. "COM5". Null finds the display automatically. Rarely needed now that DeviceId exists.</summary>
     public string? Port { get; set; }
 
     /// <summary>Power plan used when TURBO is off.</summary>
@@ -43,6 +50,7 @@ public sealed class AppConfig
         Brightness = Math.Clamp(Brightness, 0, 15);
         UpdateSeconds = Math.Clamp(UpdateSeconds, 0.25, 10);
         if (string.IsNullOrWhiteSpace(Port)) Port = null;
+        DeviceId = Protocol.NormalizeChipId(DeviceId);
         if (string.IsNullOrWhiteSpace(LockNetworkAdapter)) LockNetworkAdapter = null;
         WledAddress = string.IsNullOrWhiteSpace(WledAddress) ? null : WledAddress.Trim();
         if (WledTurboOnPreset is < 1 or > 250) WledTurboOnPreset = null;

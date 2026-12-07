@@ -8,11 +8,13 @@
 // Serial protocol, 115200 baud, one command per line ('\n', '\r' ignored):
 //
 //   PC -> ESP                          ESP -> PC
-//   HELLO        handshake             HELLO LSD <version>, then TURBO/LOCK/MODE
+//   HELLO        handshake             HELLO LSD <version> id=<chip MAC>, then TURBO/LOCK/MODE
 //   VAL <text>   show text, e.g.       TURBO 0|1     latching button changed
 //                "3.96", "42", "-"     LOCK 0|1      key switch changed
 //   BRI <0-15>   display brightness    MODE CPU|GPU|NET|RAM
 //   PING         keepalive check       PONG
+//   IDENT        blink "Id" and both   (no reply)
+//                button lights for 5 s
 //                                      ERR <line>    unknown command
 //
 // The ESP only talks when something changes (or when asked), instead of
@@ -20,6 +22,7 @@
 
 #include <Arduino.h>
 #include <SPI.h>
+#include <esp_mac.h>
 
 #ifndef LSD_FW_VERSION
 #define LSD_FW_VERSION "dev"
@@ -50,6 +53,8 @@ static const int LOCK_ON_LEVEL = LOW;
 static const uint32_t DEBOUNCE_MS = 40;
 static const uint32_t LABEL_MS = 1000;        // "CPu", "LOC", ... overlays
 static const uint32_t VALUE_TIMEOUT_MS = 5000; // no VAL for this long -> waiting animation
+static const uint32_t IDENT_MS = 5000;
+
 // TURBO spin-up, same as v1: frame n (1..200) lasts 2000/n ms, so it starts at
 // 2 s per step and accelerates, about 12 seconds in all.
 static const int TURBO_FRAMES = 200;
@@ -124,6 +129,7 @@ static uint8_t glyph(char c) {
     case 'E': return 0x4F;
     case 'G': return 0x5E;
     case 'H': return 0x37;
+    case 'I': return 0x30;
     case 'L': return 0x0E;
     case 'P': return 0x67;
     case 'U': return 0x3E;
@@ -209,6 +215,9 @@ static char overlayText[8] = "";
 static uint32_t overlayUntil = 0;
 static bool overlayLightsModeLed = false;
 
+static uint32_t identUntil = 0;
+static char chipId[18] = "";  // factory MAC, e.g. "24:6f:28:ab:cd:ef"; esptool's read-mac shows the same
+
 static bool turboAnimating = false;
 static uint32_t turboNextFrame = 0;
 static int turboFrame = 0;  // 1..TURBO_FRAMES
@@ -228,7 +237,7 @@ static void sendLock() { Serial.printf("LOCK %d\n", locked ? 1 : 0); }
 static void sendMode() { Serial.printf("MODE %s\n", MODE_NAMES[mode]); }
 
 static void sendHello() {
-  Serial.printf("HELLO LSD %s\n", LSD_FW_VERSION);
+  Serial.printf("HELLO LSD %s id=%s\n", LSD_FW_VERSION, chipId);
   sendTurbo();
   sendLock();
   sendMode();
@@ -251,6 +260,8 @@ static bool lineOverflow = false;
 static void handleLine(char* line, uint32_t now) {
   if (strcmp(line, "HELLO") == 0) {
     sendHello();
+  } else if (strcmp(line, "IDENT") == 0) {
+    identUntil = now + IDENT_MS;
   } else if (strcmp(line, "PING") == 0) {
     Serial.print("PONG\n");
   } else if (strncmp(line, "VAL ", 4) == 0) {
@@ -321,6 +332,16 @@ static void render(uint32_t now) {
   bool turboLed = turbo;
   bool modeLed = false;
 
+  if ((int32_t)(identUntil - now) > 0) {
+    // "Which board is this?" Blink "Id" and both button lights.
+    bool on = (now / 250) % 2 == 0;
+    if (on) renderText("Id", frame);
+    display.show(frame);
+    digitalWrite(PIN_TURBO_LED, on);
+    digitalWrite(PIN_MODE_LED, on);
+    return;
+  }
+
   if (turboAnimating) {
     while ((int32_t)(now - turboNextFrame) >= 0 && turboAnimating) {
       turboFrame++;
@@ -359,6 +380,10 @@ static void render(uint32_t now) {
 // ---------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
+
+  uint8_t mac[6];
+  esp_efuse_mac_get_default(mac);
+  snprintf(chipId, sizeof(chipId), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
   pinMode(PIN_TURBO_LED, OUTPUT);
   pinMode(PIN_MODE_LED, OUTPUT);
