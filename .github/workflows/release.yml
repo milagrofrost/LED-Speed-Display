@@ -2,10 +2,12 @@ name: Release
 
 # Builds the firmware and the Windows app, runs the tests, and packages
 # LedSpeedDisplay-<version>.zip (app + firmware + esptool + install.ps1).
-# Pushing a tag like v2.1.0 also publishes it as a GitHub release.
+# Runs on every pull request to check the build. Pushing a tag like v2.1.0
+# also publishes the zip as a GitHub release.
 on:
   push:
     tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
