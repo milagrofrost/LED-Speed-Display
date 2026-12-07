@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{67192738-A6F7-468D-A881-73D6CA0BD5A5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LedSpeedDisplay.Core", "src\LedSpeedDisplay.Core\LedSpeedDisplay.Core.csproj", "{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LedSpeedDisplay.Service", "src\LedSpeedDisplay.Service\LedSpeedDisplay.Service.csproj", "{A03964B2-D970-41C8-B26E-8E5CEA77B5F6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LedSpeedDisplay.Tray", "src\LedSpeedDisplay.Tray\LedSpeedDisplay.Tray.csproj", "{2238A0BB-F005-4E65-B2AC-C15458D9C2AC}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{2204E28E-BD07-414F-BA3E-C3E17F7BB4EC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LedSpeedDisplay.Tests", "tests\LedSpeedDisplay.Tests\LedSpeedDisplay.Tests.csproj", "{17B460B7-2502-41FA-B3C5-954066145B4C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A03964B2-D970-41C8-B26E-8E5CEA77B5F6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A03964B2-D970-41C8-B26E-8E5CEA77B5F6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A03964B2-D970-41C8-B26E-8E5CEA77B5F6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A03964B2-D970-41C8-B26E-8E5CEA77B5F6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2238A0BB-F005-4E65-B2AC-C15458D9C2AC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2238A0BB-F005-4E65-B2AC-C15458D9C2AC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2238A0BB-F005-4E65-B2AC-C15458D9C2AC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2238A0BB-F005-4E65-B2AC-C15458D9C2AC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{17B460B7-2502-41FA-B3C5-954066145B4C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{17B460B7-2502-41FA-B3C5-954066145B4C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{17B460B7-2502-41FA-B3C5-954066145B4C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{17B460B7-2502-41FA-B3C5-954066145B4C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{E6DAD5BC-9F8B-468D-90A3-9BBA50173ACE} = {67192738-A6F7-468D-A881-73D6CA0BD5A5}
+		{A03964B2-D970-41C8-B26E-8E5CEA77B5F6} = {67192738-A6F7-468D-A881-73D6CA0BD5A5}
+		{2238A0BB-F005-4E65-B2AC-C15458D9C2AC} = {67192738-A6F7-468D-A881-73D6CA0BD5A5}
+		{17B460B7-2502-41FA-B3C5-954066145B4C} = {2204E28E-BD07-414F-BA3E-C3E17F7BB4EC}
+	EndGlobalSection
+EndGlobal

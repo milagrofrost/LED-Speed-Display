@@ -1,115 +1,135 @@
-﻿# checking to see if the script is being run as admin
-$currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-$isadmin = $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Builds and installs LED Speed Display v2: a Windows service plus a tray icon.
 
-if (!$isadmin) {
-    Write-host "You did not open powershell as admin.  Please do so and try again...."
-    Read-Host "Press Enter to exit"
-    exit
-}
-else {
-    Write-host "You are running this as Admin. Good Job."
-    Write-host "Please make sure your LED Speed Display is plugged into your PC"
-    Write-host "and that the device is recognized, has a driver installed, "
-    Write-host "and is showing up as a serial(COM) port in Device Manager"
-    Read-Host "Press Enter once you've done/confirmed these things"
-}
+.DESCRIPTION
+    Run from an elevated (Run as Administrator) PowerShell:
 
+        powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-# set up our directories.  Give all users permission to edit the folders
-$folders = @(
-    "$($env:ALLUSERSPROFILE)\LEDSpeedDisplay",
-    "c:\LED Speed Display"
+    It will:
+      1. Remove the v1 PowerShell/NSSM service and its tray scheduled task, if present.
+      2. Build the service and tray app with the .NET 8 SDK.
+      3. Copy them to "C:\Program Files\LED Speed Display".
+      4. Register the "LedSpeedDisplay" service (runs as LocalSystem, starts automatically).
+      5. Start the tray icon at every sign-in.
+
+    Settings live in C:\ProgramData\LedSpeedDisplay\config.json. Change them from the tray icon.
+    Re-running this script upgrades in place and keeps your settings.
+#>
+[CmdletBinding()]
+param(
+    [string]$InstallDir = "$env:ProgramFiles\LED Speed Display"
 )
 
-foreach ($folder in $folders) {
-    write-host $folder
-    new-item -itemtype directory $folder -Force
+$ErrorActionPreference = 'Stop'
+$ServiceName = 'LedSpeedDisplay'
+$RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$RunValue = 'LedSpeedDisplayTray'
+$DataDir = Join-Path $env:ProgramData 'LedSpeedDisplay'
+$Root = $PSScriptRoot
 
-    $ACL = Get-ACL -Path $folder
-    $AccessRule = New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Users","Modify","ContainerInherit,ObjectInherit", "None", "Allow")
-    $ACL.SetAccessRule($AccessRule) 
-    $ACL | Set-Acl -Path $folder
+function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
+
+# --- Checks -----------------------------------------------------------------
+
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'Please run this from PowerShell opened with "Run as Administrator".' -ForegroundColor Yellow
+    exit 1
 }
 
-# Copy over crucial files
-Copy-Item ".\LED Speed Display - Systray.ps1" "c:\LED Speed Display\"
-Copy-Item ".\LED Speed Display.ps1" "c:\LED Speed Display\"
-
-# Setup the systray scheduled task 
-$schedTasks = Get-ScheduledTask | select taskname
-
-if ("LED Speed Display Systray" -in $schedTasks.taskname ) {
-    Write-host "Systray scheduled task exists"
-    $systrayTask = Get-ScheduledTask -TaskName "LED Speed Display Systray"
-}
-else {
-    Write-host "Systray scheduled task does not exist.  Creating..."
-    $trigger = New-ScheduledTaskTrigger -AtLogOn
-    $action = New-ScheduledTaskAction -execute "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-windowstyle hidden -ExecutionPolicy Bypass -file "c:\LED Speed Display\LED Speed Display - Systray.ps1"'
-    $settingsSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit '00:00:00'
-    $task = New-ScheduledTask -Trigger $trigger -Action $action -Settings $settingsSet
-    Register-ScheduledTask -TaskName "LED Speed Display Systray" -InputObject $task
-    Start-ScheduledTask -TaskName "LED Speed Display Systray"
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue) -or -not ((dotnet --list-sdks) -match '^8\.')) {
+    Write-Host 'The .NET 8 SDK is needed to build. Install it with:' -ForegroundColor Yellow
+    Write-Host '    winget install Microsoft.DotNet.SDK.8'
+    exit 1
 }
 
+# --- 1. Remove v1 -----------------------------------------------------------
 
-# set serial device name
-$serialdevices = Get-WMIObject Win32_SerialPort | select Description
-if ($serialdevices -eq $null) {
-    Write-Host "No Serial Devices found.  Please Investigate and re-run this script when fixed."
-    Read-Host "Press Enter to exit"
-    exit
+$existing = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue
+if ($existing -and ($existing.PathName -match 'nssm|powershell')) {
+    Step 'Removing the v1 (PowerShell/NSSM) service'
+    Stop-Service $ServiceName -Force -ErrorAction SilentlyContinue
+    sc.exe delete $ServiceName | Out-Null
+    $existing = $null
+
+    # v1 kept settings as loose files; carry over brightness and the lock's network adapter.
+    $config = @{}
+    $brightnessFile = Join-Path $DataDir 'brightness-startup'
+    if (Test-Path $brightnessFile) {
+        $b = 0
+        if ([int]::TryParse((Get-Content $brightnessFile -Raw).Trim(), [ref]$b)) { $config.brightness = $b }
+    }
+    $adapterFile = Join-Path $DataDir 'networkadapter'
+    if (Test-Path $adapterFile) {
+        $adapter = ((Get-Content $adapterFile -Raw) -split ',')[0].Trim()
+        if ($adapter) { $config.lockNetworkAdapter = $adapter }
+    }
+    $configFile = Join-Path $DataDir 'config.json'
+    if ($config.Count -gt 0 -and -not (Test-Path $configFile)) {
+        $config | ConvertTo-Json | Set-Content -Path $configFile -Encoding UTF8
+        Write-Host "    Kept your v1 settings: $($config.Keys -join ', ')"
+    }
+
+    # Make sure no v1 PowerShell loops are still running.
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+        Where-Object { $_.CommandLine -match 'LED Speed Display' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
-else {
-    Write-host "`nDetected these Serial Devices."
-    Write-host "Which one is the MicroController for the LED Speed Display?  "
-}
-$select = 1
-foreach ($serialdevice in $serialdevices) {
-    Write-host "["$select"]" $serialdevice.Description
-    $select++
+if (Get-ScheduledTask -TaskName 'LED Speed Display Systray' -ErrorAction SilentlyContinue) {
+    Step 'Removing the v1 tray scheduled task'
+    Unregister-ScheduledTask -TaskName 'LED Speed Display Systray' -Confirm:$false
 }
 
-$whichone = 99
+# --- 2. Build ---------------------------------------------------------------
 
-while (($whichone -gt $select) -or ($whichone -lt 1)) {
-    Write-host "If the device of the Microcontroller is not here.  Please close out of this script and fix the issue"
-    $whichone = Read-Host "`nEnter the number of the serial device of the LED Speed Display and hit enter."
+Step 'Building'
+$publish = Join-Path $env:TEMP "LedSpeedDisplay-publish-$([guid]::NewGuid().ToString('N'))"
+$pc = Join-Path $Root 'pc'
+foreach ($project in 'LedSpeedDisplay.Service', 'LedSpeedDisplay.Tray') {
+    dotnet publish (Join-Path $pc "src\$project") -c Release -r win-x64 --self-contained false `
+        -p:PublishSingleFile=true -o $publish --nologo -v quiet
+    if ($LASTEXITCODE -ne 0) { throw "Building $project failed." }
 }
 
-$ourserialdevice = ($serialdevices[$whichone - 1]).description
-$ourserialdevice > "$($env:ALLUSERSPROFILE)\LEDSpeedDisplay\COM_name"
-Write-host "Serial name set in $($env:ALLUSERSPROFILE)\LEDSpeedDisplay\COM_name"
+# --- 3. Copy ----------------------------------------------------------------
 
+if ($existing) {
+    Step 'Stopping the running service'
+    Stop-Service $ServiceName -Force
+}
+Get-Process LedSpeedDisplay.Tray -ErrorAction SilentlyContinue | Stop-Process -Force
 
+Step "Installing to $InstallDir"
+New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+Copy-Item (Join-Path $publish '*') $InstallDir -Recurse -Force
+Remove-Item $publish -Recurse -Force
+New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 
+# --- 4. Service -------------------------------------------------------------
 
+$serviceExe = Join-Path $InstallDir 'LedSpeedDisplay.Service.exe'
+if (-not $existing) {
+    Step 'Registering the service'
+    New-Service -Name $ServiceName -BinaryPathName "`"$serviceExe`"" -DisplayName 'LED Speed Display' `
+        -Description 'Sends PC stats to the LED Speed Display and handles its TURBO button and key lock.' `
+        -StartupType Automatic | Out-Null
+    # Restart after 5 s if it ever crashes.
+    sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
+}
+Start-Service $ServiceName
 
+# --- 5. Tray ----------------------------------------------------------------
 
+Step 'Setting up the tray icon'
+$trayExe = Join-Path $InstallDir 'LedSpeedDisplay.Tray.exe'
+Set-ItemProperty -Path $RunKey -Name $RunValue -Value "`"$trayExe`""
+# Start it now, un-elevated, as the signed-in user.
+Start-Process explorer.exe -ArgumentList "`"$trayExe`""
 
-
-
-# install Chocolatey package manager so we can then install nssm
-Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
-
-#install nssm
-choco install nssm -y
-
-# setup nssm for the LED Speed Display system service
-nssm install LEDSpeedDisplay C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
-nssm set LEDSpeedDisplay AppParameters '-ExecutionPolicy Bypass -NoProfile -File ""C:\LED Speed Display\LED Speed Display.ps1""'
-nssm set LEDSpeedDisplay AppDirectory C:\WINDOWS\System32\WindowsPowerShell\v1.0
-nssm set LEDSpeedDisplay AppExit Default Restart
-nssm set LEDSpeedDisplay DisplayName LEDSpeedDisplay
-nssm set LEDSpeedDisplay ObjectName LocalSystem
-nssm set LEDSpeedDisplay Start SERVICE_AUTO_START
-nssm set LEDSpeedDisplay Type SERVICE_WIN32_OWN_PROCESS
-nssm start LEDSpeedDisplay
-
-# Setup complete.  check the logs.
-
-Write-host "`n`nSetup is complete. "
-Write-host "Close this window and RESTART and then enjoy!"
-Write-host "Again.... PLEASE RESTART for the LED Speed Display service to work properly.  (for some reason)"
-Read-Host "Okay.  Goodbye!"
+Write-Host ''
+Write-Host 'Done. The display should show your CPU speed within a few seconds.' -ForegroundColor Green
+Write-Host "Right-click the tray icon to pick the TURBO power plan and the network adapter the key lock turns off."
+Write-Host "Log: $DataDir\service.log"
